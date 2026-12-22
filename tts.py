@@ -55,6 +55,72 @@ DEFAULT_SPEAKER = VOICES["zh_female_conversation"]
 DEFAULT_RESOURCE_ID = "seed-tts-2.0"
 API_URL = "https://openspeech.bytedance.com/api/v3/tts/unidirectional"
 
+# 声音复刻（voice clone）资源与模型。
+# S_ 开头的 speaker 是复刻音色，必须使用 seed-icl-2.0（声音复刻 2.0 资源），
+# 并显式指定 req_params.model；与 seed-tts-2.0 混用会报 55000000
+# ("resource ID is mismatched with speaker related resource")。
+CLONE_RESOURCE_ID = "seed-icl-2.0"
+CLONE_MODEL = "seed-tts-2.0-standard"
+CLONE_SPEAKER_PREFIX = "S_"
+
+
+def is_clone_speaker(speaker: str) -> bool:
+    """S_ 前缀的 speaker 为火山引擎声音复刻音色 ID。"""
+    return isinstance(speaker, str) and speaker.startswith(CLONE_SPEAKER_PREFIX)
+
+
+def configured_clone_voice(cfg: Dict[str, Any] | None) -> tuple[str, str]:
+    """读取配置的声音复刻音色，返回 (音色ID, 音色名称)；未配置时为空字符串。
+
+    复刻音色 ID 与账号绑定（不同账号不同），因此不内置预设，全部来自配置：
+    ``tts.volcengine.clone_voice_id`` / ``tts.volcengine.clone_voice_name``。
+    """
+    cfg = cfg if isinstance(cfg, dict) else {}
+    clone_id = cfg.get("clone_voice_id")
+    clone_name = cfg.get("clone_voice_name")
+    return (
+        clone_id.strip() if isinstance(clone_id, str) else "",
+        clone_name.strip() if isinstance(clone_name, str) else "",
+    )
+
+
+_VOICE_MODE_PRESET = "preset"
+_VOICE_MODE_CLONE = "clone"
+_PRESET_MODE_ALIASES = {"preset", "tts", "synth", "synthesis", "语音合成", "合成"}
+_CLONE_MODE_ALIASES = {"clone", "icl", "voice_clone", "复刻", "音色复刻"}
+
+
+def resolve_voice_mode(cfg: Dict[str, Any] | None) -> str:
+    """解析 ``tts.volcengine.voice_mode``：``preset``（语音合成，默认）或 ``clone``（音色复刻）。"""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    raw = cfg.get("voice_mode", _VOICE_MODE_PRESET)
+    if isinstance(raw, str):
+        value = raw.strip().lower()
+        if value in _CLONE_MODE_ALIASES:
+            return _VOICE_MODE_CLONE
+        if value in _PRESET_MODE_ALIASES:
+            return _VOICE_MODE_PRESET
+    if raw is not None and str(raw).strip():
+        logger.warning(
+            "Volcengine TTS: unknown voice_mode %r, falling back to %s",
+            raw, _VOICE_MODE_PRESET,
+        )
+    return _VOICE_MODE_PRESET
+
+
+def resolve_resource_id(speaker: str, cfg: Dict[str, Any] | None = None) -> str:
+    """解析 X-Api-Resource-Id：显式配置 > 映射表 > S_ 前缀 > 默认 seed-tts-2.0。"""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    override = cfg.get("resource_id")
+    if isinstance(override, str) and override.strip():
+        return override.strip()
+    mapped = SPEAKER_RESOURCE_MAP.get(speaker)
+    if mapped:
+        return mapped
+    if is_clone_speaker(speaker):
+        return CLONE_RESOURCE_ID
+    return DEFAULT_RESOURCE_ID
+
 
 _EMOTION_PREFIX = re.compile(r'^(?:\s*\[([^\[\]]+)\])+\s*')
 _TAG = re.compile(r'\[([^\[\]]+)\]')
@@ -114,9 +180,23 @@ def _volcengine_tts(
     cfg = tts_config.get("volcengine", {}) if isinstance(tts_config, dict) else {}
     if not isinstance(cfg, dict):
         cfg = {}
-    # ``voice`` comes from tts.voice; the plugin's own tts.volcengine.speaker
-    # remains the default so existing configs keep working unchanged.
-    speaker_raw = voice or cfg.get("speaker") or DEFAULT_SPEAKER
+    # voice_mode 决定使用哪个音色来源：
+    #   clone  → 使用配置的 clone_voice_id（声音复刻）
+    #   preset → ``voice`` (tts.voice) > tts.volcengine.speaker > 默认音色
+    # 也接受直接传入 S_ 前缀的复刻音色 ID。
+    clone_id, _clone_name = configured_clone_voice(cfg)
+    mode = resolve_voice_mode(cfg)
+    if mode == _VOICE_MODE_CLONE:
+        if clone_id:
+            speaker_raw = clone_id
+        else:
+            logger.warning(
+                "Volcengine TTS: voice_mode=clone but clone_voice_id is not set; "
+                "falling back to preset speaker",
+            )
+            speaker_raw = voice or cfg.get("speaker") or DEFAULT_SPEAKER
+    else:
+        speaker_raw = voice or cfg.get("speaker") or DEFAULT_SPEAKER
     if not isinstance(speaker_raw, str) or not speaker_raw.strip():
         speaker_raw = DEFAULT_SPEAKER
     # Resolve short name → voice_type (e.g. zh_female_conversation → zh_female_shuangkuaisisi_uranus_bigtts)
@@ -124,16 +204,24 @@ def _volcengine_tts(
     sample_rate = cfg.get("sample_rate", 24000)
     audio_format = "mp3" if output_path.endswith(".mp3") else "ogg_opus"
 
-    # Resolve resource_id: config override > speaker map > default
-    resource_id = cfg.get("resource_id") or SPEAKER_RESOURCE_MAP.get(speaker, DEFAULT_RESOURCE_ID)
+    # Resolve resource_id: config override > speaker map > S_ clone prefix > default
+    resource_id = resolve_resource_id(speaker, cfg)
 
     # 提取开头的 [情绪] 标记并剥离正文
     clean_text, context_texts = extract_emotion_and_clean_text(text)
 
-    # context_texts 不计费，但仅 2.0 音色（seed-tts-2.0）支持；无标记时不带 additions
+    # context_texts 不计费，但仅 2.0 音色（seed-tts-2.0）支持；复刻音色带 model
+    # 时不支持语音指令，无标记时不带 additions
     additions: Dict[str, Any] = {}
     if context_texts and resource_id == "seed-tts-2.0":
         additions["context_texts"] = context_texts
+
+    # 声音复刻 2.0：文档要求复刻音色显式指定 req_params.model
+    # （默认 seed-tts-2.0-standard），可通过 tts.volcengine.model 覆盖
+    clone_model: Optional[str] = None
+    if resource_id == CLONE_RESOURCE_ID:
+        raw_model = cfg.get("model")
+        clone_model = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else CLONE_MODEL
 
     headers = {
         "X-Api-Key": api_key,
@@ -153,13 +241,15 @@ def _volcengine_tts(
             },
         },
     }
+    if clone_model:
+        payload["req_params"]["model"] = clone_model
     if additions:
         # req_params.additions 要求 JSON 序列化后的字符串，而不是对象
         payload["req_params"]["additions"] = json.dumps(additions)
 
     logger.info(
-        "Volcengine TTS: speaker=%s clean_text_len=%d format=%s context=%s",
-        speaker, len(clean_text), audio_format, context_texts,
+        "Volcengine TTS: speaker=%s resource_id=%s model=%s clean_text_len=%d format=%s context=%s",
+        speaker, resource_id, clone_model, len(clean_text), audio_format, context_texts,
     )
 
     resp = requests.post(API_URL, json=payload, headers=headers, stream=True, timeout=60)

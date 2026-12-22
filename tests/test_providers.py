@@ -139,6 +139,45 @@ def test_tts_provider_lists_voices_and_setup_schema():
     assert schema["env_vars"][0]["key"] == "VOLCENGINE_VOICE_API_KEY"
 
 
+def test_load_tts_config_merges_plugin_settings_over_legacy():
+    config = {
+        "tts": {
+            "provider": "volcengine",
+            "volcengine": {"speaker": "zh_female_gentle", "sample_rate": 24000},
+        },
+        "plugins": {"entries": {"volcengine-voice": {"settings": {
+            "voice_mode": "clone",
+            "clone_voice_id": "S_abc123",
+            "clone_voice_name": "我的复刻音色",
+            "speaker": "   ",
+        }}}},
+    }
+    with patch.object(provider_mod.runtime, "_read_config", return_value=config):
+        merged = provider_mod.runtime.load_tts_config()
+    assert merged["provider"] == "volcengine"
+    volc = merged["volcengine"]
+    assert volc["sample_rate"] == 24000
+    assert volc["speaker"] == "zh_female_gentle"  # blank plugin setting is ignored
+    assert volc["voice_mode"] == "clone"
+    assert volc["clone_voice_id"] == "S_abc123"
+    assert volc["clone_voice_name"] == "我的复刻音色"
+
+
+def test_tts_provider_lists_configured_clone_voice_with_name():
+    provider = provider_mod.VolcengineTTSProvider()
+    with patch.object(provider_mod.runtime, "load_tts_config", return_value={
+        "volcengine": {
+            "voice_mode": "clone",
+            "clone_voice_id": "S_abc123",
+            "clone_voice_name": "我的复刻音色",
+        },
+    }):
+        voices = provider.list_voices()
+    assert [v for v in voices if v["id"] == "S_abc123"] == [
+        {"id": "S_abc123", "display": "我的复刻音色", "language": "zh-CN"}
+    ]
+
+
 def test_stt_provider_routes_language_and_ignores_prompt():
     provider = provider_mod.VolcengineTranscriptionProvider()
     seen = {}

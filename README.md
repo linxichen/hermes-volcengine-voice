@@ -5,7 +5,7 @@
 
 > 🌋 火山引擎豆包语音合成 & 识别插件 for [Hermes Agent](https://github.com/NousResearch/hermes-agent)
 
-通过 Hermes 的公开 Provider API 注册 **火山引擎（Volcengine）豆包** TTS 和 STT——内置 5 个中文音色预设（也接受任意完整的 Volcengine voice id）、情绪控制、方言与说话人分离。插件不修改、包装或重绑 Hermes 核心函数，符合插件目录规则 9（仅使用公开接口）。
+通过 Hermes 的公开 Provider API 注册 **火山引擎（Volcengine）豆包** TTS 和 STT——内置 5 个中文音色预设，可通过配置切换为声音复刻音色（也接受任意完整的 Volcengine voice id）、情绪控制、方言与说话人分离。插件不修改、包装或重绑 Hermes 核心函数，符合插件目录规则 9（仅使用公开接口）。
 
 ## ✨ Features
 
@@ -13,6 +13,7 @@
 - **TTS** — HTTP Chunked streaming via V3 API (`/api/v3/tts/unidirectional`)
 - **STT** — WebSocket streaming ASR via V3 API (`/api/v3/sauc/bigmodel_async`)
 - **2.0 voices** — Uses Doubao TTS 2.0 model with 5 built-in Chinese voice presets (any full Volcengine voice id is also accepted)
+- **声音复刻（Voice Clone）** — 配置 `voice_mode` 在 `preset`（语音合成）与 `clone`（音色复刻）间切换；复刻音色 ID / 名称通过 `clone_voice_id` / `clone_voice_name` 配置，自动使用 `seed-icl-2.0` 资源与 `model: seed-tts-2.0-standard`
 - **Short-name aliases** — Config uses friendly names like `zh_female_conversation`, auto-resolved to voice types
 - **可选 LLM 纠偏** — 显式开启后，把转写文本发送到火山方舟做平滑润色；默认关闭
 - **Seamless integration** — Set `tts.provider: volcengine` and `stt.provider: volcengine` and it just works
@@ -79,11 +80,47 @@ stt:
 #   zh_female_sweet         — 甜美小源 2.0
 #   zh_male_ruya            — 儒雅逸辰 2.0
 #   zh_male_conversation    — 对话男声
+#   （声音复刻音色不内置预设，见下方「声音复刻」小节）
 
 hermes config set tts.volcengine.speaker zh_female_gentle
 ```
 
 - **`tts.voice` 优先级**：Hermes 顶层 `tts.voice` 会覆盖 `tts.volcengine.speaker`；未设置 `tts.voice` 时使用 `tts.volcengine.speaker`，再回退到默认音色。
+
+### 声音复刻（Voice Clone）音色
+
+火山引擎声音复刻音色（控制台音色库里 `S_` 开头的 ID）**与账号绑定**，不同账号的 ID 不同，因此插件不内置任何复刻音色 ID，而是通过配置项提供：
+
+```yaml
+tts:
+  provider: volcengine
+  volcengine:
+    voice_mode: clone              # preset=语音合成（默认） | clone=音色复刻
+    clone_voice_id: S_xxxxxxxx     # 复刻音色 ID（必填，来自控制台音色库）
+    clone_voice_name: 我的复刻音色   # 复刻音色显示名称
+    speaker: zh_female_gentle      # preset 模式下使用的预置音色（clone 模式下不使用）
+    sample_rate: 24000
+```
+
+- **切换开关**：`tts.volcengine.voice_mode`
+  - `preset`（默认）：使用语音合成预置音色，优先级 `tts.voice` > `tts.volcengine.speaker` > 默认音色。
+  - `clone`：使用 `clone_voice_id` 指定的复刻音色（优先于 `speaker`）。也接受别名 `icl` / `voice_clone` / `复刻` / `音色复刻`；`preset` 接受 `tts` / `synth` / `synthesis` / `语音合成` / `合成`。未知值会记录警告并回退到 `preset`。
+- **音色名称**：`clone_voice_name` 会作为该音色在 `list_voices()` 里的 `display`；未设置时回退为音色 ID。
+- **资源 ID**：复刻音色自动走 `seed-icl-2.0`（声音复刻 2.0），不是 `seed-tts-2.0`；任意 `S_` 前缀 speaker 都自动切换。
+- **模型版本**：复刻 2.0 请求自动带 `req_params.model: seed-tts-2.0-standard`，可用 `tts.volcengine.model` 覆盖。
+- **直接指定 ID**：在 `tts.voice` / `speaker` 中直接写 `S_...` 也可用（按 `S_` 前缀自动识别为复刻音色）；`voice_mode: clone` 时优先读 `clone_voice_id`。
+
+```bash
+hermes config set tts.volcengine.voice_mode clone
+hermes config set tts.volcengine.clone_voice_id S_xxxxxxxx
+hermes config set tts.volcengine.clone_voice_name 我的复刻音色
+# 切回普通语音合成：
+hermes config set tts.volcengine.voice_mode preset
+```
+
+> - 声音复刻音色**不支持** `[情绪]` 指令（`context_texts`）：复刻音色需要显式 `model`，而带 `model` 时上游不支持语音指令；插件会自动跳过 `context_texts`，标记仍会从朗读文本中剥离。
+> - `seed-tts-2.0` 搭配复刻音色会被上游拒绝（`55000000: resource ID is mismatched with speaker related resource`）。
+> - 如复刻音色创建在 1.0 版本，可显式设置 `tts.volcengine.resource_id: seed-icl-1.0` 覆盖（此时不发送 `model`）。
 
 ### 4. Restart
 
@@ -171,7 +208,7 @@ Ark Key 只通过 Hermes 的 profile-aware secret route（`agent.secret_scope.ge
 
 - **语法**：一个或多个方括号标记必须位于文本开头；正文中的方括号（引用编号、markdown 链接、`list[str]` 等）会原样朗读，不受影响。
 - **不计费**：标记内容通过 `context_texts` 字段传给火山引擎，该字段不计费——只有 `text` 的字符数计费。
-- **需要 2.0 音色**：`context_texts` 仅在 `seed-tts-2.0`（`_uranus_` 系列 + seed-tts-2.0）上生效；1.0 音色（如 `zh_male_conversation`）会忽略标记，按原文本朗读。
+- **需要 2.0 音色**：`context_texts` 仅在 `seed-tts-2.0`（`_uranus_` 系列 + seed-tts-2.0）上生效；1.0 音色（如 `zh_male_conversation`）和声音复刻音色（`seed-icl-2.0`）会忽略标记，按原文本朗读。
 - **效果差异**：不同音色对情绪指令的响应差异较大（Vivi 响应明显，有些音色几乎没反应），请按需尝试。
 - **长回复分块**：Hermes 会把长回复按约 4000 字符分块合成；开头的 `[情绪]` 只作用于第一块，后续块按普通文本朗读。
 
@@ -201,6 +238,8 @@ Ark Key 只通过 Hermes 的 profile-aware secret route（`agent.secret_scope.ge
 | `zh_female_sweet` | `zh_female_tianmeixiaoyuan_uranus_bigtts` | 甜美小源 2.0 |
 | `zh_male_ruya` | `zh_male_ruyayichen_uranus_bigtts` | 儒雅逸辰 2.0 |
 | `zh_male_conversation` | `zh_male_M392_conversation_wvae_bigtts` | 对话男声 (1.0) |
+
+声音复刻音色通过 `tts.volcengine.clone_voice_id` / `clone_voice_name` 配置，不在上表静态列出。
 
 Full list: [火山引擎音色列表](https://www.volcengine.com/docs/6561/1257544)
 

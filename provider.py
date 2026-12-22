@@ -66,7 +66,7 @@ class VolcengineTTSProvider(TTSProvider):
             return False
 
     def list_voices(self) -> list[dict[str, Any]]:
-        return [
+        voices = [
             {
                 "id": short_name,
                 "display": tts.VOICE_DISPLAY.get(short_name, short_name),
@@ -74,6 +74,19 @@ class VolcengineTTSProvider(TTSProvider):
             }
             for short_name in tts.VOICES
         ]
+        # 声音复刻音色不内置预设，来自配置的 clone_voice_id / clone_voice_name
+        try:
+            cfg = runtime.load_tts_config().get("volcengine", {})
+            clone_id, clone_name = tts.configured_clone_voice(cfg)
+        except Exception:
+            clone_id, clone_name = "", ""
+        if clone_id and not any(v["id"] == clone_id for v in voices):
+            voices.append({
+                "id": clone_id,
+                "display": clone_name or clone_id,
+                "language": "zh-CN",
+            })
+        return voices
 
     def get_setup_schema(self) -> dict[str, Any]:
         return {

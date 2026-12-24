@@ -133,7 +133,10 @@ def test_tts_provider_rejects_empty_text():
 
 def test_tts_provider_lists_voices_and_setup_schema():
     provider = provider_mod.VolcengineTTSProvider()
-    voices = provider.list_voices()
+    # Isolate from the machine's real config: a configured clone voice would be
+    # appended to list_voices() and is covered by the dedicated test below.
+    with patch.object(provider_mod.runtime, "load_tts_config", return_value={}):
+        voices = provider.list_voices()
     assert voices and all(entry["id"] in provider_mod.tts.VOICES for entry in voices)
     schema = provider.get_setup_schema()
     assert schema["env_vars"][0]["key"] == "VOLCENGINE_VOICE_API_KEY"

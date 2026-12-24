@@ -1,5 +1,24 @@
 # Changelog
 
+## [v2.1.0] - 2026-12-22
+
+### Added
+
+- **Doubao voice clone (声音复刻) support** — configured via
+  `tts.volcengine.voice_mode: preset | clone` (default `preset`), with the
+  per-account clone voice supplied by `clone_voice_id` and `clone_voice_name`
+  (no clone ID is hardcoded). In `clone` mode the voice uses the
+  `seed-icl-2.0` resource with `req_params.model: seed-tts-2.0-standard`
+  (override via `tts.volcengine.model`) and appears in `list_voices()` under
+  its configured display name. Any `S_`-prefixed speaker ID is also
+  auto-routed to `seed-icl-2.0`, even when passed directly.
+- Cloned voices skip `additions.context_texts` (unsupported once `model` is set)
+  and still have leading `[emotion]` markers stripped from the spoken text.
+- Verified against the live API on 2026-12-22: `seed-icl-2.0` +
+  `model=seed-tts-2.0-standard` returns MP3 for `S_us0rwyn72`; `seed-tts-2.0`
+  is rejected with `55000000` (`resource ID is mismatched with speaker related
+  resource`).
+
 ## [v2.0.0] - 2026-11-16
 
 Migrated the plugin to Hermes's public provider APIs and hardened the optional

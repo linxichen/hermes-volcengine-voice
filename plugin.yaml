@@ -1,6 +1,6 @@
 name: volcengine-voice
-version: 2.0.0
-description: Volcengine (火山引擎) Doubao TTS & STT provider for Hermes Agent via public provider APIs — Chinese voices, emotion control, optional opt-in LLM transcript cleanup
+version: 2.1.0
+description: Volcengine (火山引擎) Doubao TTS & STT provider for Hermes Agent via public provider APIs — Chinese voices, voice clone (声音复刻), emotion control, optional opt-in LLM transcript cleanup
 kind: standalone
 author: Linxi Chen
 provides_hooks:
@@ -10,6 +10,33 @@ requires_env:
 # Optional Ark keys for opt-in LLM cleanup. Declared as secret settings so they
 # are stored through Hermes's .env route; never required and never in config.yaml.
 config_schema:
+  voice_mode:
+    type: str
+    default: preset
+    choices: [preset, clone]
+    label: 声音来源（语音合成 / 音色复刻）
+    description: preset = 语音合成（使用下面的语音合成音色）；clone = 音色复刻（使用复刻音色 ID）。修改后重启 Hermes 生效。
+  speaker:
+    type: str
+    default: zh_female_conversation
+    choices:
+      - zh_female_conversation
+      - zh_female_gentle
+      - zh_female_sweet
+      - zh_male_ruya
+      - zh_male_conversation
+    label: 语音合成音色
+    description: voice_mode=preset 时使用。zh_female_conversation=爽快思思2.0（默认），zh_female_gentle=Vivi2.0，zh_female_sweet=甜美小源2.0，zh_male_ruya=儒雅逸辰2.0，zh_male_conversation=对话男声1.0。
+  clone_voice_id:
+    type: str
+    default: ""
+    label: 复刻音色 ID（音色 ID）
+    description: 火山引擎语音控制台「音色库」里 S_ 开头的复刻音色 ID（与账号绑定，不同账号不同）。voice_mode=clone 时使用，会自动走 seed-icl-2.0 资源。
+  clone_voice_name:
+    type: str
+    default: ""
+    label: 复刻音色名称
+    description: 复刻音色的显示名称，用于 Hermes 音色列表展示；留空时显示为音色 ID。
   ark_api_key:
     type: secret
     env: VOLCENGINE_ARK_API_KEY
